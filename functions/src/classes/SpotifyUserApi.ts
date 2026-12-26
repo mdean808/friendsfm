@@ -8,7 +8,6 @@ import {
 } from '@/types';
 import { CustomError } from './error';
 
-import { type User as SpotifyUser } from '@spotify/web-api-ts-sdk';
 import { getSpotifySong } from '@/lib/spotify';
 import { Timestamp } from 'firebase-admin/firestore';
 
@@ -129,23 +128,15 @@ export class SpotifyUserApi {
     }
   }
 
-  public async getUser(): Promise<SpotifyUser> {
-    const res = await this.makeRequest('https://api.spotify.com/v1/me', 'GET');
-    const json = await res.json();
-    return json;
-  }
-
   public async createPlaylist(
     songs: SavedSong[] | Song[] = [],
     name: string,
     description: string,
     playlistPublic: boolean = true
   ) {
-    // get user's spotify id from the api
-    const spotify_id = (await this.getUser()).id;
     // create a new playlist for the user
     const res = await this.makeRequest(
-      `https://api.spotify.com/v1/users/${encodeURI(spotify_id)}/playlists`,
+      'https://api.spotify.com/v1/me/playlists',
       'POST',
       new Headers({
         Accept: 'application/json',
@@ -155,7 +146,6 @@ export class SpotifyUserApi {
     );
     const playlist = (await res.json()) as SpotifyPlaylistRes;
     // add the saved songs to the spotify playlist
-    // we don't await this iteration because we want to get a response back to hte user ASPA
     await this.addSongsToPlaylist(songs, playlist.id);
     return playlist.id;
   }
@@ -164,17 +154,21 @@ export class SpotifyUserApi {
     songs: Song[] | SavedSong[],
     playlistId: string
   ) {
-    const songUris = [];
+    const songUris: string[] = [];
     for (const song of songs) {
       const uri = (await getSpotifySong(song))?.uri;
-      songUris.push(uri);
+      if (uri) songUris.push(uri);
     }
-    const params = new URLSearchParams();
-    params.append('uris', encodeURI(songUris.toString()));
-    await this.makeRequest(
-      `https://api.spotify.com/v1/playlists/${encodeURI(playlistId)}/tracks`,
-      'POST'
-    );
+    // https://developer.spotify.com/documentation/web-api/reference/add-items-to-playlist allows 100 per request
+    for (let i = 0; i < songUris.length; i += 100) {
+      await this.makeRequest(
+        `https://api.spotify.com/v1/playlists/${encodeURI(playlistId)}/items`,
+        'POST',
+        undefined,
+        undefined,
+        new URLSearchParams({ uris: songUris.slice(i, i + 100).join(',') })
+      );
+    }
   }
 
   public async getCurrentlyPlaying(): Promise<SpotifyCurrentlyPlayingRes> {
@@ -220,20 +214,21 @@ export class SpotifyUserApi {
     songs: Song[] | SavedSong[],
     playlistId: string
   ) {
-    const songUris = [];
+    const songUris: { uri: string }[] = [];
     for (const song of songs) {
       const uri = (await getSpotifySong(song))?.uri;
-      songUris.push({ uri });
+      if (uri) songUris.push({ uri });
     }
+    if (songUris.length === 0) return;
 
     await this.makeRequest(
-      `https://api.spotify.com/v1/playlists/${encodeURI(playlistId)}/tracks`,
+      `https://api.spotify.com/v1/playlists/${encodeURI(playlistId)}/items`,
       'DELETE',
       new Headers({
         Accept: 'application/json',
         'Content-Type': 'application/json',
       }),
-      { tracks: songUris }
+      { items: songUris }
     );
   }
 
@@ -243,11 +238,9 @@ export class SpotifyUserApi {
     headers: Headers = new Headers(),
     body?: object,
     params?: URLSearchParams,
-    attempts?: number
+    retried = false
   ): Promise<Response> {
-    if (attempts && attempts > 1)
-      throw new CustomError('Spotify API Request Failed.');
-    headers.append('Authorization', `Bearer ${this.access_token}`);
+    headers.set('Authorization', `Bearer ${this.access_token}`);
 
     const options: RequestInit = {
       method,
@@ -262,16 +255,15 @@ export class SpotifyUserApi {
       options
     );
 
-    if (res.status >= 400 && res.status < 500) {
+    if (res.status === 401 && !retried) {
+      this.expires_at = new Date(0);
+      await this.refreshToken();
+      return this.makeRequest(url, method, headers, body, params, true);
+    }
+    if (!res.ok) {
       console.log('Spotify Request Error:', res.status, '-', res.url);
       console.log(await res.text());
-      if (res.status == 401) {
-        await this.refreshToken();
-        return this.makeRequest(url, method, headers, body, params);
-      }
-    }
-    if (res.status >= 500) {
-      console.log('Spotify Server Error', await res.text());
+      throw new CustomError(`Spotify ${res.status} ${res.statusText}`);
     }
 
     return res;
