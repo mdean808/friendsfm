@@ -6,42 +6,6 @@
   import { page } from '$app/stores';
   import { goto } from '$app/navigation';
   import { FirebaseFirestore } from '@capacitor-firebase/firestore';
-  import { onMount } from 'svelte';
-
-  let audialDecade: string;
-  let audialDecadeColor: string;
-  onMount(() => {
-    switch (new Date().getDay()) {
-      case 0:
-        audialDecade = '50s';
-        audialDecadeColor = 'yellow-400';
-        break;
-      case 1:
-        audialDecade = '80s';
-        audialDecadeColor = 'teal-500';
-        break;
-      case 2:
-        audialDecade = '2000s';
-        audialDecadeColor = 'purple-500';
-        break;
-      case 3:
-        audialDecade = '70s';
-        audialDecadeColor = 'emerald-500';
-        break;
-      case 4:
-        audialDecade = '60s';
-        audialDecadeColor = 'orange-500';
-        break;
-      case 5:
-        audialDecade = '2010s';
-        audialDecadeColor = 'indigo-500';
-        break;
-      case 6:
-        audialDecade = '90s';
-        audialDecadeColor = 'cyan-500';
-        break;
-    }
-  });
 
   const toggleEditingProfile = async () => {
     if ($editingProfile) {
@@ -127,41 +91,13 @@
     <h1 class="text-center mx-auto text-2xl text-white truncate flex-grow px-4">
       {#if ($page.url.pathname.split('/').pop() || 'home').includes('home')}
         {getShortDate(new Date())}
-      {:else if $page.url.pathname.includes('audial')}
-        audial<span
-          class={`absolute rotate-45 text-${audialDecadeColor} text-sm -right-${
-            audialDecade?.length > 3 ? '7' : '2'
-          }`}>{audialDecade}</span
-        >
       {:else if $page.url.pathname.includes('map')}
         genre map
       {:else}
         {$page.url.pathname.split('/').pop() || 'home'}
       {/if}
     </h1>
-    {#if $page.route.id === '/main/audial'}
-      <!-- AUDIAL RIGHT BUTTON -->
-      <button
-        on:click={() => goto('/about')}
-        class="flex-grow-0 p-3 m-2 rounded-3xl bg-gray-900"
-      >
-        <svg
-          fill="none"
-          class="w-6 h-6"
-          stroke="currentColor"
-          stroke-width="1.5"
-          viewBox="0 0 24 24"
-          xmlns="http://www.w3.org/2000/svg"
-          aria-hidden="true"
-        >
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z"
-          ></path>
-        </svg>
-      </button>
-    {:else if $page.route.id === '/main/profile'}
+    {#if $page.route.id === '/main/profile'}
       <!-- PROFILE RIGHT BUTTON -->
       <button
         class="flex-grow-0 p-3 m-2 rounded-3xl bg-gray-900"
@@ -237,7 +173,4 @@
       </button>
     {/if}
   </div>
-  <div
-    class="hidden text-indigo-500 text-yellow-400 text-teal-500 text-orange-500 text-purple-500 text-cyan-500 text-emerald-500"
-  />
 </div>
