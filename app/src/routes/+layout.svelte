@@ -113,14 +113,9 @@
       reference: 'misc/app',
     });
     if (Capacitor.getPlatform() !== 'web') {
-      // cast to number
-      const version = serverInfo.snapshot.data?.version
-        .split('.')
-        .map(Number)
-        .join('');
-      const localInfo = await App.getInfo();
-      const localVersion = localInfo.version.split('.').map(Number).join('');
-      if (localVersion < version) {
+      const latest: string = serverInfo.snapshot.data?.version ?? '';
+      const { version } = await App.getInfo();
+      if (version.localeCompare(latest, undefined, { numeric: true }) < 0) {
         const res = await Dialog.confirm({
           title: 'Update Available',
           message: 'A new version of FriendsFM is available.',
