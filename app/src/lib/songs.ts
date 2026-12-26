@@ -63,47 +63,31 @@ export const createSongsPlaylist = async () => {
   }
 };
 
+const findSaved = (song: SavedSong) =>
+  get(session).songs.find((s) => s.name === song.name);
+
 export const saveSong = async (song: SavedSong) => {
+  if (findSaved(song)) return;
+  const saved = await network.queryFirebase('savesong', { song });
+  if (!saved) return;
   session.update((sesh) => {
-    // song exists in saved songs - return
-    if (sesh.songs.find((song) => song.name === song.name)) return sesh
-    // add the song 
-    sesh.songs.push(song);
-    return sesh
+    sesh.songs.push(saved);
+    return sesh;
   });
-  // save to backend
-  await network.queryFirebase('savesong', {
-    song: song,
-  });
-}
+};
 
 export const unsaveSong = async (song: SavedSong) => {
+  const saved = findSaved(song);
+  if (!saved) return;
   session.update((sesh) => {
-    // song doesn't exist in saved songs - return
-    if (!sesh.songs.find((song) => song.name === song.name)) return sesh
-    // remove the song 
-    // make sure the ID is present
-    if (!song.id)
-      song.id =
-        sesh.songs.find((song) => song.name === song.name)?.id ||
-        'unknown';
-    // remove the song from the list
-    sesh.songs = sesh.songs.filter((s) => s.name !== song.name);
-    return sesh
+    sesh.songs = sesh.songs.filter((s) => s !== saved);
+    return sesh;
   });
-  // save to backend
-  await network.queryFirebase('deletesong', {
-    song: song,
-  });
-}
+  await network.queryFirebase('deletesong', { song: saved });
+};
 
-export const toggleSong = async (savedSong?: SavedSong) => {
-  if (!savedSong) return;
-  if ($session.songs.find((song) => song.name === savedSong.name)) {
-    // song exists
-    await unsaveSong(savedSong);
-  } else {
-    // song doesn't exist
-    await saveSong(savedSong);
-  }
+export const toggleSong = async (song?: SavedSong) => {
+  if (!song) return;
+  if (findSaved(song)) await unsaveSong(song);
+  else await saveSong(song);
 };

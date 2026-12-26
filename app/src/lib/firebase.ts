@@ -65,21 +65,17 @@ if (browser) {
       });
       connectFirestoreEmulator(db, '127.0.0.1', 5002);
       emulatorsEmulated = true;
-    } catch { }
+    } catch {}
   }
 }
 
 // INIT SNAPSHOTS
 
-const snapshots = { friendSubmissions: [] } as {
-  user?: string;
-  misc?: string;
-  userSubmission?: string;
-  friendSubmissions: string[];
-};
+const snapshotListeners: string[] = [];
 
 export const setupSnapshots = async () => {
   if (!get(session).loggedIn) return;
+  await unsubscribeSnapshots();
   const user = await loadUser(get(session).user.id);
 
   if (!user.public) {
@@ -108,52 +104,54 @@ export const setupSnapshots = async () => {
     s.user.submissionsPlaylist = user.submissionsPlaylist;
     s.songs = [];
     songs.forEach((snap) => {
-      s.songs.push(snap.data as SavedSong);
+      s.songs.push({ ...snap.data, id: snap.id } as SavedSong);
     });
     return s;
   });
 
   // snapshot on user
-  snapshots.user = await FirebaseFirestore.addDocumentSnapshotListener(
-    { reference: `users/${get(session).user.id}` },
-    async (event, err) => {
-      if (err)
-        return console.log(
-          `Snapshot reference 'users/${get(session).user.id}' error:`,
-          err
-        );
-      const doc = { ...event?.snapshot.data, id: event?.snapshot.id } as User;
-      const res = await FirebaseFirestore.getDocument({
-        reference: `users/${get(session).user.id}/public/info`,
-      });
-      const publicData = res.snapshot.data;
-      let songs: DocumentSnapshot<DocumentData>[] | [];
-      try {
-        const res = await FirebaseFirestore.getCollection({
-          reference: `users/${get(session).user.id}/songs`,
+  snapshotListeners.push(
+    await FirebaseFirestore.addDocumentSnapshotListener(
+      { reference: `users/${get(session).user.id}` },
+      async (event, err) => {
+        if (err)
+          return console.log(
+            `Snapshot reference 'users/${get(session).user.id}' error:`,
+            err
+          );
+        const doc = { ...event?.snapshot.data, id: event?.snapshot.id } as User;
+        const res = await FirebaseFirestore.getDocument({
+          reference: `users/${get(session).user.id}/public/info`,
         });
-        songs = res.snapshots;
-      } catch {
-        songs = [];
+        const publicData = res.snapshot.data;
+        let songs: DocumentSnapshot<DocumentData>[] | [];
+        try {
+          const res = await FirebaseFirestore.getCollection({
+            reference: `users/${get(session).user.id}/songs`,
+          });
+          songs = res.snapshots;
+        } catch {
+          songs = [];
+        }
+        // set user values
+        session.update((s) => {
+          s.user.public.username = publicData?.username;
+          s.user.public.musicPlatform = publicData?.musicPlatform;
+          s.user.friends = doc.friends;
+          s.user.friendRequests = doc.friendRequests;
+          s.user.public.profile = publicData?.profile;
+          s.user.public.savedSongs = publicData?.savedSongs;
+          s.user.messagingToken = doc.messagingToken;
+          s.user.likedSongsPlaylist = doc.likedSongsPlaylist;
+          s.user.submissionsPlaylist = doc.submissionsPlaylist;
+          s.songs = [];
+          songs.forEach((snap) => {
+            s.songs.push({ ...snap.data, id: snap.id } as SavedSong);
+          });
+          return s;
+        });
       }
-      // set user values
-      session.update((s) => {
-        s.user.public.username = publicData?.username;
-        s.user.public.musicPlatform = publicData?.musicPlatform;
-        s.user.friends = doc.friends;
-        s.user.friendRequests = doc.friendRequests;
-        s.user.public.profile = publicData?.profile;
-        s.user.public.savedSongs = publicData?.savedSongs;
-        s.user.messagingToken = doc.messagingToken;
-        s.user.likedSongsPlaylist = doc.likedSongsPlaylist;
-        s.user.submissionsPlaylist = doc.submissionsPlaylist;
-        s.songs = [];
-        songs.forEach((snap) => {
-          s.songs.push(snap.data as SavedSong);
-        });
-        return s;
-      });
-    }
+    )
   );
 
   // get current submission number
@@ -162,28 +160,30 @@ export const setupSnapshots = async () => {
   });
   currSubNumber.set(miscSnapshot.snapshot.data?.count);
   // snapshot current submission number
-  snapshots.misc = await FirebaseFirestore.addDocumentSnapshotListener(
-    { reference: 'misc/notifications' },
-    async (event, err) => {
-      if (err)
-        return console.log(
-          'Snapshot reference `misc/notifications` error:',
-          err
-        );
-      const num = event?.snapshot.data?.count;
-      if (num > get(currSubNumber)) {
-        currSubNumber.set(event?.snapshot.data?.count);
-        friendSubmissions.set([]);
-        userSubmission.set(null);
+  snapshotListeners.push(
+    await FirebaseFirestore.addDocumentSnapshotListener(
+      { reference: 'misc/notifications' },
+      async (event, err) => {
+        if (err)
+          return console.log(
+            'Snapshot reference `misc/notifications` error:',
+            err
+          );
+        const num = event?.snapshot.data?.count;
+        if (num > get(currSubNumber)) {
+          currSubNumber.set(event?.snapshot.data?.count);
+          friendSubmissions.set([]);
+          userSubmission.set(null);
+        }
       }
-    }
+    )
   );
 
   // load user submission
   await loadUserSubmission();
 
   // snapshot user sub
-  snapshots.userSubmission =
+  snapshotListeners.push(
     await FirebaseFirestore.addCollectionSnapshotListener(
       { reference: 'submissions', compositeFilter: userSubmissionFilter() },
       async (event, err) => {
@@ -210,7 +210,8 @@ export const setupSnapshots = async () => {
           userSubmission.set(null);
         }
       }
-    );
+    )
+  );
 
   // friend submissions
   const friendIds = get(session).user.friends.map((f) => f.id);
@@ -230,14 +231,17 @@ export const setupSnapshots = async () => {
         {
           type: 'orderBy',
           fieldPath: 'time',
-          directionStr: 'desc'
-        }
-      ]
+          directionStr: 'desc',
+        },
+      ],
     });
-    submissions = [...submissions, ...await updateSubmissions(docs.snapshots)];
+    submissions = [
+      ...submissions,
+      ...(await updateSubmissions(docs.snapshots)),
+    ];
 
     // Snapshot friend submissions
-    snapshots.friendSubmissions.push(
+    snapshotListeners.push(
       await FirebaseFirestore.addCollectionSnapshotListener(
         {
           reference: 'submissions',
@@ -246,9 +250,9 @@ export const setupSnapshots = async () => {
             {
               type: 'orderBy',
               fieldPath: 'time',
-              directionStr: 'desc'
-            }
-          ]
+              directionStr: 'desc',
+            },
+          ],
         },
         async (event, err) => {
           if (err)
@@ -266,22 +270,10 @@ export const setupSnapshots = async () => {
       )
     );
   }
-  friendSubmissions.set(submissions)
+  friendSubmissions.set(submissions);
 };
 
 export const unsubscribeSnapshots = async () => {
-  if (snapshots.user)
-    await FirebaseFirestore.removeSnapshotListener({
-      callbackId: snapshots.user,
-    });
-  if (snapshots.misc)
-    await FirebaseFirestore.removeSnapshotListener({
-      callbackId: snapshots.misc,
-    });
-  if (snapshots.userSubmission)
-    await FirebaseFirestore.removeSnapshotListener({
-      callbackId: snapshots.userSubmission,
-    });
-  for (const snapId in snapshots.friendSubmissions)
-    await FirebaseFirestore.removeSnapshotListener({ callbackId: snapId });
+  for (const callbackId of snapshotListeners.splice(0))
+    await FirebaseFirestore.removeSnapshotListener({ callbackId });
 };
