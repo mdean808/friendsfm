@@ -11,7 +11,7 @@
     "sentry:prepare": "yarn sentry:release && yarn sentry:inject && yarn sentry:upload"
   },
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "main": "bin/index.js",
   "dependencies": {
