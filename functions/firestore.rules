@@ -16,7 +16,7 @@ service cloud.firestore {
             // allow logged in users to view submissions
             allow read: if request.auth.uid != null;
             // allow submission owners to edit their submissions
-            allow write: if request.auth != null && resource != null && request.auth.uid == request.resource.data.userId
+            allow update: if request.auth != null && request.auth.uid == resource.data.userId && request.resource.data.userId == resource.data.userId
             // allow all users to like/comment on submissions
             allow write: if request.auth != null && resource != null && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments', 'likes'])
         }
