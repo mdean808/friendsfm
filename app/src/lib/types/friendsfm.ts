@@ -466,17 +466,6 @@ export interface MusicKitSearchResponse {
   };
 }
 
-export interface NetworkRequest {
-  id: number;
-  url: string;
-  request?: Request;
-  response?: Response;
-  abortController: AbortController;
-  body: object;
-  attempts?: number;
-  [key: string]: any;
-}
-
 export enum NotificationType {
   FriendRequestCreated = 'request-create',
   FriendRequestAccepted = 'request-accept',
