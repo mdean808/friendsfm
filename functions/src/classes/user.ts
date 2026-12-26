@@ -106,40 +106,6 @@ export default class User implements UserType {
     return publicInfo;
   }
 
-  public async setMessagingToken(token: string) {
-    if (!this.exists) throw Error('User not loaded.');
-    if (!token) throw Error('No messaging token provided.');
-    this.messagingToken = token;
-    await this.dbRef.update({ messagingToken: token });
-  }
-
-  public async setUsername(username: string) {
-    const u = db.collectionGroup('public').where('username', '==', username);
-    if ((await u.get()).docs[0]) {
-      throw new CustomError('Username taken. Please try another.');
-    } else {
-      const userFriends = this.friends as {
-        id: string;
-        username: string;
-      }[];
-      for (const friend of userFriends) {
-        const f = new User(friend.id);
-        await f.load();
-        const friendFriends = f.friends as {
-          id: string;
-          username: string;
-        }[];
-        for (const userWithinFriendFriends of friendFriends) {
-          if (userWithinFriendFriends.id === this.id)
-            userWithinFriendFriends.username = username;
-        }
-        f.dbRef.update({ friends: friendFriends });
-      }
-      await this.dbRef.update({ username });
-      await this.dbRef.collection('public').doc('info').update({ username });
-    }
-  }
-
   public async setMusicPlatform(
     musicPlatform: MusicPlatform,
     authCode: string,
@@ -183,6 +149,14 @@ export default class User implements UserType {
 
   public async saveSong(song: SavedSong): Promise<SavedSong> {
     if (!this.exists) throw Error('User not loaded.');
+    // add the new song to the playlist
+    if (this.likedSongsPlaylist) {
+      if (this.public.musicPlatform === MusicPlatform.spotify) {
+        await this.updateSpotifyAuth();
+        await this.spotify.addSongsToPlaylist([song], this.likedSongsPlaylist);
+      }
+    }
+
     const songsRef = this.dbRef.collection('songs');
 
     const songExists = this.savedSongs.find((s: SavedSong) => s.id === song.id);
@@ -191,15 +165,6 @@ export default class User implements UserType {
       const songRef = await songsRef.add(song);
       const songRes = await songRef.get();
       songData = { ...songRes.data(), id: songRes.id } as SavedSong;
-    }
-
-    // add the new song to the playlist
-    if (this.likedSongsPlaylist) {
-      if (this.public.musicPlatform === MusicPlatform.spotify) {
-        await this.updateSpotifyAuth();
-        // this doesn't need to be synchronous
-        await this.spotify.addSongsToPlaylist([song], this.likedSongsPlaylist);
-      }
     }
 
     return songData;
@@ -215,8 +180,7 @@ export default class User implements UserType {
     if (this.likedSongsPlaylist) {
       if (this.public.musicPlatform === MusicPlatform.spotify) {
         await this.updateSpotifyAuth();
-        // this doesn't need to synchronous
-        this.spotify.removeSongsFromSpotifyPlaylist(
+        await this.spotify.removeSongsFromSpotifyPlaylist(
           [song],
           this.likedSongsPlaylist
         );
@@ -348,8 +312,7 @@ export default class User implements UserType {
     await newNotification(message);
   }
 
-  public async previewSubmission(appleMusicSong: Song): Promise<Submission> {
-    if (!this.exists) throw Error('User not loaded.');
+  private async resolveSong(appleMusicSong: Song): Promise<Song> {
     // make sure we have the latest access tokens for the user's music oauth before we get their song
     let song = {} as Song;
     if (this.public.musicPlatform === MusicPlatform.spotify) {
@@ -364,7 +327,11 @@ export default class User implements UserType {
       const appleMusicRes = await searchAppleMusic(
         song.name + ' by ' + song.artist,
         ['track']
-      );
+      ).catch((e) => {
+        sendExceptionToSentry('function-resolve-song', e, {
+          user_id: this.id,
+        });
+      });
       if (appleMusicRes) {
         song.platforms.push({
           id: MusicPlatform.appleMusic,
@@ -404,6 +371,12 @@ export default class User implements UserType {
         albumArtwork: spotifySong?.album.images[0]?.url || '',
       });
     }
+    return song;
+  }
+
+  public async previewSubmission(appleMusicSong: Song): Promise<Submission> {
+    if (!this.exists) throw Error('User not loaded.');
+    const song = await this.resolveSong(appleMusicSong);
 
     // get a snapshot of the current submission state
     const notificationsSnapshot = await db
@@ -462,64 +435,7 @@ export default class User implements UserType {
     if (!(await Submission.canCreate(this.id, notificationsSnapshot))) {
       throw new CustomError('User already submitted.');
     }
-    // make sure we have the latest access tokens for the user's music oauth before we get their song
-    let song = {} as Song;
-    if (this.public.musicPlatform === MusicPlatform.spotify) {
-      song = await this.getRecentSpotifySong();
-      song.platforms.push({
-        id: MusicPlatform.spotify,
-        url: song.url,
-        artist: song.artist,
-        name: song.name,
-        albumArtwork: song.albumArtwork,
-      });
-      const appleMusicRes = await searchAppleMusic(
-        song.name + ' by ' + song.artist,
-        ['track']
-      ).catch((e) => {
-        sendExceptionToSentry('function-create-submission', e, {
-          user_id: this.id,
-        });
-      });
-      if (appleMusicRes) {
-        song.platforms.push({
-          id: MusicPlatform.appleMusic,
-          url: appleMusicRes.results.songs?.data[0]?.attributes?.url || '',
-          name: appleMusicRes.results.songs?.data[0]?.attributes?.name || '',
-          artist:
-            appleMusicRes.results.songs?.data[0]?.attributes.artistName || '',
-          albumArtwork:
-            appleMusicRes.results.songs?.data[0]?.attributes?.artwork?.url
-              .replace('{w}', '120')
-              .replace('{h}', '120') || '',
-        });
-      }
-    }
-    if (this.public.musicPlatform === MusicPlatform.appleMusic) {
-      song = {
-        ...appleMusicSong,
-        platforms: [],
-        genre:
-          (await getTrackGenre(appleMusicSong.name, appleMusicSong.artist)) ||
-          'unknown',
-      };
-      song.platforms.push({
-        id: MusicPlatform.appleMusic,
-        url: song.url,
-        name: song.name,
-        artist: song.artist,
-        albumArtwork: song.albumArtwork,
-      });
-      // spotify information
-      const spotifySong = await getSpotifySong(song);
-      song.platforms.push({
-        id: MusicPlatform.spotify,
-        url: spotifySong?.external_urls.spotify || '',
-        name: spotifySong?.name || '',
-        artist: spotifySong?.artists[0]?.name || '',
-        albumArtwork: spotifySong?.album.images[0]?.url || '',
-      });
-    }
+    const song = await this.resolveSong(appleMusicSong);
 
     // calculate time and late information if the submission is late
     const { late, time, lateTime } = Submission.calculateCurrentTimeData(
@@ -552,45 +468,9 @@ export default class User implements UserType {
       );
     }
 
-    try {
-      // wrap this so it happens asynchonously
-      (async () => {
-        // Add submission song + friend submission songs to user's playlist
-        const friendSubmissions = await this.getFriendSubmissions();
-        if (this.submissionsPlaylist) {
-          const songs: Song[] = [];
-          if (song) songs.push(song);
-          for (const sub of friendSubmissions) {
-            songs.push(sub.song);
-          }
-          await this.updateSpotifyAuth();
-          await this.spotify.addSongsToPlaylist(
-            songs,
-            this.submissionsPlaylist
-          );
-        }
-        // Add submission song to their friend's playlists
-        const friendIds = [];
-        for (const sub of friendSubmissions) {
-          if (!sub.user) continue;
-          friendIds.push(sub.user.id);
-        }
-        for (const fid of friendIds) {
-          if (!fid) continue;
-          const friend = new User(fid);
-          await friend.load();
-          if (song) {
-            if (!friend.spotify) await friend.updateSpotifyAuth();
-            await friend.spotify.addSongsToPlaylist(
-              [song],
-              friend.submissionsPlaylist
-            );
-          }
-        }
-      })();
-    } catch (e) {
-      console.log(e);
-    }
+    this.addToSubmissionsPlaylists(song).catch((e) =>
+      this.reportPlaylistError(e)
+    );
     // return a new submission class from the result
     return new Submission(
       newSubmissionId,
@@ -607,6 +487,38 @@ export default class User implements UserType {
       newSubmission.likes,
       this
     );
+  }
+
+  private async addToSubmissionsPlaylists(song: Song) {
+    const friendSubmissions = await this.getFriendSubmissions();
+    await this.addToSubmissionsPlaylist([
+      song,
+      ...friendSubmissions.map((sub) => sub.song),
+    ]).catch((e) => this.reportPlaylistError(e));
+
+    for (const { userId } of friendSubmissions) {
+      const friend = new User(userId);
+      await friend.load();
+      await friend
+        .addToSubmissionsPlaylist([song])
+        .catch((e) => this.reportPlaylistError(e));
+    }
+  }
+
+  private async addToSubmissionsPlaylist(songs: Song[]) {
+    if (
+      !this.submissionsPlaylist ||
+      this.public.musicPlatform !== MusicPlatform.spotify
+    )
+      return;
+    await this.updateSpotifyAuth();
+    await this.spotify.addSongsToPlaylist(songs, this.submissionsPlaylist);
+  }
+
+  private reportPlaylistError(e: Error) {
+    return sendExceptionToSentry('function-create-submission', e, {
+      user_id: this.id,
+    });
   }
 
   public async sendNotificationToFriends(
@@ -785,12 +697,6 @@ export default class User implements UserType {
     return stats;
   }
 
-  public async setProfile(profile: UserType['public']['profile']) {
-    if (!profile) throw new CustomError('No new profile provided.');
-    this.public.profile = profile;
-    await this.dbRef.update({ profile: this.public.profile });
-  }
-
   public async getFriendSuggestions(): Promise<
     { username: string; mutual?: string }[]
   > {
@@ -852,26 +758,6 @@ export default class User implements UserType {
   }
 
   //STATIC METHODS
-  static async create(user: UserType) {
-    // check if the email. username already exists
-    const usersRef = db.collection('users');
-    if ((await usersRef.where('email', '==', user.email).get()).docs[0]) {
-      throw new CustomError(`Email '${user.email}' already registered.`);
-    }
-
-    if ((await usersRef.doc(user.id).get()).exists) {
-      throw new CustomError(
-        'User ID taken. (Perhaps the user has already registered.)'
-      );
-    }
-
-    const newUserRef = db.collection('users').doc(user.id);
-    user.friends = [];
-    user.friendRequests = [];
-    await newUserRef.set({ ...user, musicPlatform: '' });
-    return user;
-  }
-
   static async getByUsername(username: string) {
     const pubRef = db
       .collectionGroup('public')

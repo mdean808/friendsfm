@@ -1,9 +1,7 @@
 import {
-  DocumentReference,
   DocumentSnapshot,
   getFirestore,
   Timestamp,
-  FieldValue,
 } from 'firebase-admin/firestore';
 import {
   AudialAttempt,
@@ -11,11 +9,8 @@ import {
   Song,
   Submission as SubmissionType,
   Location,
-  Comment,
 } from '../types';
 import User from './user';
-import { randomUUID } from 'crypto';
-import { CustomError } from './error';
 
 const db = getFirestore();
 
@@ -70,30 +65,6 @@ export default class Submission implements SubmissionType {
     this.userId = user?.id || '';
   }
 
-  public async load(): Promise<Submission> {
-    const res = await this.dbRef.get();
-    for (const key in this) {
-      this[key] = res.get(key.toString()) || this[key];
-    }
-    const u = new User(this.userId);
-    await u.load();
-    this.user = {
-      id: u.id,
-      username: u.public.username || u.id,
-      musicPlatform: u.public.musicPlatform,
-    };
-    try {
-      this.currentlyListening = await u.getCurrentlyListening();
-    } catch (e) {
-      console.log("Getting submission users's current listening song failed.");
-    }
-    return this;
-  }
-
-  public get dbRef(): DocumentReference {
-    return db.collection('submissions').doc(this.id);
-  }
-
   public get json(): SubmissionType {
     return {
       id: this.id,
@@ -111,118 +82,6 @@ export default class Submission implements SubmissionType {
       caption: this.caption,
       likes: this.likes,
     };
-  }
-
-  public async setAudial(audial: AudialAttempt) {
-    if (!audial || !audial.score || !audial.number)
-      throw new CustomError('Invalid audial provided');
-    await this.dbRef.update({ audial });
-  }
-
-  // user is the person who added the comment
-  public async addComment(content: string, user: User): Promise<Comment> {
-    if (!content) throw new CustomError('No comment content provided');
-    const comment = {
-      id: randomUUID(),
-      content,
-      user: { id: user.id, username: user.public.username || user.id },
-    };
-    // add comment to submission in db and then locally
-    await this.dbRef.update({
-      comments: FieldValue.arrayUnion(comment),
-    });
-    this.comments.push(comment);
-
-    const notifsSentToUsernames: string[] = [];
-    // send notification to the current submission user
-    // IF the submission user is not the commenter
-    const subUser = new User(this.userId);
-    if (this.userId !== user.id) {
-      await subUser.load();
-      notifsSentToUsernames.push(subUser.public.username || subUser.id);
-      subUser.sendNotification(`${user.public.username} commented`, content, {
-        type: 'comment',
-        id: this.id,
-      });
-    }
-    // send notification to anyone else who commented
-    // filter comments so we just get one from each commenter
-    for (const c of Object.values(
-      this.comments.reduce(
-        (acc, comment) => ({ ...acc, [comment.user.id]: comment }),
-        {} as Comment
-      )
-    )) {
-      // make sure the comment exists
-      if (!c) continue;
-      const u = new User(c.user.id);
-      // IF the comment is not the submission user AND the commenter has not made a comment previously
-      if (this.userId !== u.id && u.id !== user.id) {
-        const u = new User(c.user.id);
-        await u.load();
-        notifsSentToUsernames.push(u.public.username || subUser.id);
-        u.sendNotification(`${user.public.username} commented`, content, {
-          type: 'comment',
-          id: this.id,
-        });
-      }
-    }
-    // grab usernames in the comment
-    const usernamesInContent = comment.content
-      .split(' ')
-      .filter((word) => word.startsWith('@'))
-      .map((word) => word.slice(1));
-
-    // make sure we don't send duplicate notifications
-    const uniqueUsernames = [
-      ...new Set(
-        usernamesInContent
-          .filter((x) => !notifsSentToUsernames.includes(x))
-          .concat(
-            notifsSentToUsernames.filter((x) => !usernamesInContent.includes(x))
-          )
-      ),
-    ];
-
-    // send notification to anyone who was mentioned
-    for (const username of uniqueUsernames) {
-      if (notifsSentToUsernames.find((u) => u === username)) continue;
-      User.getByUsername(username).then((u) => {
-        u.sendNotification(
-          `${user.public.username} mentioned you in a comment`,
-          content,
-          {
-            type: 'comment',
-            id: this.id,
-          }
-        );
-      });
-      notifsSentToUsernames.push(username);
-    }
-
-    return comment;
-  }
-
-  public async removeComment(comment: Comment) {
-    if (!comment) throw new CustomError('No comment provided');
-    await this.dbRef.update({
-      comments: FieldValue.arrayRemove(comment),
-    });
-  }
-
-  public async setCaption(caption: string) {
-    if (!caption) throw new CustomError('No caption provided');
-    this.caption = caption;
-    await this.dbRef.update({ caption });
-  }
-
-  public async addLike(user: User) {
-    this.likes.push({ id: user.id, username: user.public.username || user.id });
-    await this.dbRef.update({ likes: this.likes });
-  }
-  public async unlike(user: User) {
-    this.likes = this.likes.filter((l) => l.id !== user.id);
-    await this.dbRef.update({ likes: this.likes });
   }
 
   public static async getCurrentCount() {
